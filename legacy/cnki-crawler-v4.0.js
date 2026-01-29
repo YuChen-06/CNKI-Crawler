@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CNKI爬虫助手（开源版）
 // @namespace    https://github.com/
-// @version      4.0.0-alpha
-// @description  CNKI知网数据批量爬取工具（v4.0 开源骨架：单文件模块化、GM优先+Iframe兜底、轻量恢复）
+// @version      3.0.0-alpha
+// @description  CNKI知网数据批量爬取工具（v3.0 开源骨架：单文件模块化、GM优先+Iframe兜底、轻量恢复）
 // @author       CNKI Crawler Contributors
 // @match        *://kns.cnki.net/*
 // @match        *://*.cnki.net/*
@@ -22,7 +22,7 @@
     const GlobalConfig = {
         META: {
             APP_NAME: 'CNKI爬虫助手（开源版）',
-            VERSION: '4.0.0-alpha',
+            VERSION: '3.0.0-alpha',
             STORAGE_PREFIX: 'cnki_crawler_v4:'
         },
 
@@ -802,7 +802,7 @@
             panel.id = panelId;
             panel.innerHTML = `
                 <div class="v4-header" data-role="header">
-                    <div class="v4-title">CNKI 爬虫助手 v4.0</div>
+                    <div class="v4-title">CNKI 爬虫助手 v3.0</div>
                     <div class="v4-actions">
                         <button class="v4-btn-icon" data-role="toggle">${uiState.collapsed ? '展开' : '折叠'}</button>
                     </div>
