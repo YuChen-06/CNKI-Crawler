@@ -1,8 +1,10 @@
 // ==UserScript==
 // @name         CNKI爬虫助手
 // @namespace    http://tampermonkey.net/
-// @version      3.0
+// @name:en      CNKI Crawler Assistant
+// @version      3.1.0
 // @description  CNKI知网数据批量爬取工具-漏页检测、精准翻页、内存优化版
+// @description:en  Collect and export bibliographic metadata from CNKI search results.
 // @author       Yuchen
 // @match        *://kns.cnki.net/*
 // @match        *://*.cnki.net/*
@@ -10,16 +12,19 @@
 // @grant        GM_download
 // @grant        GM_setClipboard
 // @grant        GM_openInTab
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
 // @run-at document-end
 // ==/UserScript==
 
 /**
- * CNKI数据爬取助手 v3.0
+ * CNKI数据爬取助手 v3.1.0
  * 
  * 核心特性：漏页检测 | 精准翻页 | 自动全选 | 内存优化
  * 
  * @author Yuchen
- * @version 3.0
+ * @version 3.1.0
  */
 
 (function () {
@@ -90,6 +95,46 @@
         WARNING_COLOR: '#f39c12',
         ERROR_COLOR: '#e74c3c'
     };
+
+    // Localize the panel without changing parsed values, field IDs or export headers.
+    const LANGUAGE_KEY = 'cnki_crawler_ui_language';
+    const uiLanguage = typeof GM_getValue === 'function' && GM_getValue(LANGUAGE_KEY) === 'en'
+        ? 'en'
+        : 'zh-CN';
+    const ui = (chinese, english) => uiLanguage === 'en' ? english : chinese;
+    const SCRIPT_VERSION = '3.1.0';
+    const ENGLISH_FIELDS = {
+        SrcDatabase: 'Database', Title: 'Title', Author: 'Authors', Organ: 'Affiliations',
+        Source: 'Publication', Keyword: 'Keywords', Summary: 'Abstract', PubTime: 'Publication date',
+        Quote: 'Citations', Download: 'Downloads', FirstDuty: 'First responsible author',
+        Fund: 'Funding', Year: 'Year', DOI: 'DOI', '链接': 'Link'
+    };
+    let inFlightCrawls = 0;
+
+    function registerLanguageMenu() {
+        if (typeof GM_registerMenuCommand !== 'function' || typeof GM_setValue !== 'function') return;
+        GM_registerMenuCommand('Language / 界面语言', () => {
+            if (inFlightCrawls > 0) {
+                window.alert(ui('当前任务尚未结束，请在任务结束后切换语言。', 'Wait for the current task to finish before switching languages.'));
+                return;
+            }
+
+            const nextLanguage = uiLanguage === 'en' ? 'zh-CN' : 'en';
+            const confirmed = window.confirm(ui(
+                '切换至英文并刷新此页面？当前面板设置将重置。',
+                'Switch to Chinese and reload this page? Current panel settings will reset.'
+            ));
+            if (!confirmed) return;
+
+            try {
+                GM_setValue(LANGUAGE_KEY, nextLanguage);
+                window.location.reload();
+            } catch (error) {
+                console.error('Could not save the interface language:', error);
+                window.alert(ui('未能保存界面语言设置。', 'Could not save the interface language.'));
+            }
+        });
+    }
 
     // ==================== 状态 ====================
 
@@ -205,7 +250,7 @@
             if (this.missingPages.length === 0) {
                 return '';
             }
-            return `漏页: ${this.missingPages.join(', ')}页`;
+            return ui(`漏页: ${this.missingPages.join(', ')}页`, `Missing pages: ${this.missingPages.join(', ')}`);
         },
 
         /**
@@ -398,21 +443,25 @@
     /** 格式化时间显示 */
     function formatTime(seconds) {
         if (seconds < 60) {
-            return `${seconds}秒`;
+            return ui(`${seconds}秒`, `${seconds}s`);
         }
         const minutes = Math.floor(seconds / 60);
         const remainingSeconds = seconds % 60;
-        return remainingSeconds > 0 ? `${minutes}分${remainingSeconds}秒` : `${minutes}分`;
+        return remainingSeconds > 0
+            ? ui(`${minutes}分${remainingSeconds}秒`, `${minutes}m ${remainingSeconds}s`)
+            : ui(`${minutes}分`, `${minutes}m`);
     }
 
     /** 计算预计剩余时间 */
     function calculateETA(elapsed, completed, remaining) {
-        if (completed === 0) return '计算中...';
+        if (completed === 0) return ui('计算中...', 'Calculating…');
 
         const avgTimePerItem = elapsed / completed;
         const etaSeconds = Math.round(avgTimePerItem * remaining / 1000);
 
-        return etaSeconds > 0 ? `预计剩余: ${formatTime(etaSeconds)}` : '即将完成';
+        if (etaSeconds <= 0) return ui('即将完成', 'Almost done');
+        const time = formatTime(etaSeconds);
+        return ui(`预计剩余: ${time}`, `Estimated time left: ${time}`);
     }
 
     /** 清洗作者姓名，去除数字角标 */
@@ -434,6 +483,7 @@
         const panel = document.createElement('div');
         panel.id = 'cnki-crawler-panel';
         panel.className = 'cnki-crawler-panel';
+        panel.lang = uiLanguage;
 
         // 应用基础样式
         Object.assign(panel.style, {
@@ -475,7 +525,7 @@
                 align-items: center;
                 user-select: none;
             ">
-                <span style="font-size: 14px; font-weight: 500;">CNKI爬取助手 v3.0</span>
+                <span style="font-size: 14px; font-weight: 500;">${ui('CNKI爬取助手', 'CNKI Crawler Assistant')} v${SCRIPT_VERSION}</span>
                 <div style="display: flex; gap: 8px;">
                     <span id="toggle-btn" style="cursor: pointer; font-size: 16px; transition: transform 0.2s;">▼</span>
                 </div>
@@ -503,7 +553,7 @@
     function generateBasicSettingsHTML() {
         return `
             <div style="margin-bottom: 15px;">
-                <label style="display: block; margin-bottom: 5px; color: #333; font-size: 13px; font-weight: 500;">爬取数量</label>
+                <label for="crawlCount" style="display: block; margin-bottom: 5px; color: #333; font-size: 13px; font-weight: 500;">${ui('爬取数量', 'Record limit')}</label>
                 <input type="number" id="crawlCount" value="20" min="1" max="10000" style="
                     width: 100%;
                     padding: 8px;
@@ -525,28 +575,28 @@
         return `
             <div style="margin-bottom: 12px; padding: 10px; background: #f8f9fa; border-radius: 6px;">
                 <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
-                    <span style="color: #333; font-size: 12px; font-weight: 500;">翻页</span>
+                    <span style="color: #333; font-size: 12px; font-weight: 500;">${ui('翻页', 'Page navigation')}</span>
                     <span id="page-info" style="color: ${UI_STYLES.PRIMARY_COLOR}; font-size: 12px; font-weight: 500;">1/1</span>
                 </div>
                 <div style="display: flex; align-items: center; gap: 6px;">
-                    <button id="prev-page-btn" style="
+                    <button id="prev-page-btn" aria-label="${ui('上一页', 'Previous page')}" style="
                         width: 32px; height: 28px;
                         background: #fff; border: 1px solid #e0e0e0; border-radius: 4px;
                         cursor: pointer; font-size: 14px; color: #666;
                         display: flex; align-items: center; justify-content: center;
                     ">‹</button>
-                    <input type="number" id="page-input" value="1" min="1" style="
+                    <input type="number" id="page-input" aria-label="${ui('页码', 'Page number')}" value="1" min="1" style="
                         flex: 1; height: 28px; padding: 0 8px;
                         border: 1px solid #e0e0e0; border-radius: 4px;
                         font-size: 12px; text-align: center; outline: none;
                         background: #fff;
                     ">
-                    <button id="go-page-btn" style="
+                    <button id="go-page-btn" aria-label="${ui('跳转到指定页', 'Go to page')}" style="
                         padding: 0 12px; height: 28px;
                         background: ${UI_STYLES.PRIMARY_COLOR}; border: none; border-radius: 4px;
                         cursor: pointer; font-size: 12px; color: #fff;
                     ">GO</button>
-                    <button id="next-page-btn" style="
+                    <button id="next-page-btn" aria-label="${ui('下一页', 'Next page')}" style="
                         width: 32px; height: 28px;
                         background: #fff; border: 1px solid #e0e0e0; border-radius: 4px;
                         cursor: pointer; font-size: 14px; color: #666;
@@ -555,7 +605,7 @@
                 </div>
                 <label style="display: flex; align-items: center; margin-top: 8px; cursor: pointer; font-size: 11px; color: #666;">
                     <input type="checkbox" id="auto-select-all" style="margin-right: 6px;">
-                    翻页后自动全选当前页
+                    ${ui('翻页后自动全选当前页', 'Select all results after changing pages')}
                 </label>
             </div>
         `;
@@ -568,10 +618,10 @@
     function generateFormatSelectionHTML() {
         return `
             <div style="margin-bottom: 15px;">
-                <label style="display: block; margin-bottom: 5px; color: #333; font-size: 13px; font-weight: 500;">数据格式</label>
+                <label style="display: block; margin-bottom: 5px; color: #333; font-size: 13px; font-weight: 500;">${ui('数据格式', 'Export formats')}</label>
                 <div style="display: flex; flex-direction: column; gap: 6px;">
-                    ${createFormatCheckbox('format-csv', 'csv', true, 'CSV格式')}
-                    ${createFormatCheckbox('format-json', 'json', false, 'JSON格式')}
+                    ${createFormatCheckbox('format-csv', 'csv', true, ui('CSV格式', 'CSV'))}
+                    ${createFormatCheckbox('format-json', 'json', false, ui('JSON格式', 'JSON'))}
                 </div>
             </div>
         `;
@@ -602,15 +652,15 @@
         return `
             <div style="margin-bottom: 15px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                    <label style="color: #333; font-size: 13px; font-weight: 500;">选择导出字段</label>
+                    <label style="color: #333; font-size: 13px; font-weight: 500;">${ui('选择导出字段', 'Export fields')}</label>
                     <div style="display: flex; gap: 5px;">
                         <label style="cursor: pointer; color: ${UI_STYLES.PRIMARY_COLOR}; font-size: 12px; text-decoration: underline; display: flex; align-items: center;">
                             <input type="checkbox" id="select-all-checkbox" style="margin-right: 4px;">
-                            全选
+                            ${ui('全选', 'All')}
                         </label>
                         <label style="cursor: pointer; color: #999; font-size: 12px; text-decoration: underline; display: flex; align-items: center;">
                             <input type="checkbox" id="select-none-checkbox" style="margin-right: 4px;">
-                            全不选
+                            ${ui('全不选', 'None')}
                         </label>
                     </div>
                 </div>
@@ -636,7 +686,7 @@
         return Object.entries(FIELD_CONFIG).map(([key, label]) => `
             <label style="display: block; margin-bottom: 4px; font-size: 12px; cursor: pointer;">
                 <input type="checkbox" value="${key}" ${selectedFields.includes(key) ? 'checked' : ''} style="margin-right: 6px;">
-                ${key}-${label}
+                ${ui(`${key}-${label}`, ENGLISH_FIELDS[key])}
             </label>
         `).join('');
     }
@@ -658,7 +708,7 @@
                     cursor: pointer;
                     font-size: 13px;
                     transition: background-color 0.2s;
-                ">开始爬取</button>
+                ">${ui('开始爬取', 'Start')}</button>
                 <button id="stopCrawl" style="
                     flex: 1;
                     background: #95a5a6;
@@ -669,7 +719,7 @@
                     cursor: pointer;
                     font-size: 13px;
                     transition: background-color 0.3s;
-                ">停止</button>
+                ">${ui('停止', 'Stop')}</button>
             </div>
         `;
     }
@@ -818,7 +868,9 @@
          */
         const updatePageInfo = () => {
             const { currentPage, totalPages } = getPageInfo();
-            pageInfo.textContent = totalPages > 1 ? `第${currentPage}/${totalPages}页` : `第${currentPage}页`;
+            pageInfo.textContent = totalPages > 1
+                ? ui(`第${currentPage}/${totalPages}页`, `Page ${currentPage} of ${totalPages}`)
+                : ui(`第${currentPage}页`, `Page ${currentPage}`);
 
             // 只有用户没有在编辑时才更新输入框的值
             if (!isUserEditing) {
@@ -880,7 +932,7 @@
             // 检查页码范围
             if (totalPages > 0 && targetPage > totalPages) {
                 console.log(`[翻页] 目标页${targetPage}超出总页数${totalPages}`);
-                updateStatus(`页码超出范围，最大${totalPages}页`, 'warning');
+                updateStatus(ui(`页码超出范围，最大${totalPages}页`, `Page out of range (maximum: ${totalPages}).`), 'warning');
                 return false;
             }
 
@@ -890,7 +942,7 @@
             }
 
             console.log(`[翻页] 准备从第${currentPage}页跳转到第${targetPage}页`);
-            updateStatus(`正在跳转到第${targetPage}页...`, 'info');
+            updateStatus(ui(`正在跳转到第${targetPage}页...`, `Opening page ${targetPage}…`), 'info');
 
             // 方法1（核心）: 使用CNKI的data-curpage机制
             // 找到任意一个分页链接，修改其data-curpage属性然后点击
@@ -1055,7 +1107,7 @@
         if (stopButton) {
             stopButton.addEventListener('click', () => {
                 isCrawling = false;
-                updateStatus('已停止爬取', 'warning');
+                updateStatus(ui('已停止爬取', 'Collection stopped.'), 'warning');
             });
         }
     }
@@ -1123,6 +1175,7 @@
         }
 
         isCrawling = true;
+        inFlightCrawls++;
         const count = parseInt(document.getElementById('crawlCount').value);
         console.log(`[DEBUG] 用户输入的爬取数量: ${count}`);
 
@@ -1132,19 +1185,20 @@
         // 初始化反检测管理器
         antiDetectionManager = new AntiDetectionManager();
 
-        updateStatus('初始化爬取系统...');
+        updateStatus(ui('初始化爬取系统...', 'Preparing to collect records…'));
 
         try {
             // 直接使用单窗口优化模式
-            updateStatus('开始爬取...');
+            updateStatus(ui('开始爬取...', 'Collecting records…'));
             const results = await performCrawling(count);
 
             await exportResults(results);
-            updateStatus(`爬取完成! 共获取 ${results.length} 条数据`, 'success');
+            updateStatus(ui(`爬取完成! 共获取 ${results.length} 条数据`, `Finished. Records collected: ${results.length}.`), 'success');
         } catch (error) {
             console.error('爬取过程出错:', error);
-            updateStatus(`爬取失败: ${error.message}`, 'error');
+            updateStatus(ui(`爬取失败: ${error.message}`, 'Collection failed. See the browser console for details.'), 'error');
         } finally {
+            inFlightCrawls--;
             isCrawling = false;
         }
     }
@@ -1192,13 +1246,13 @@
             const percentage = Math.round(crawledCount / targetCount * 100);
 
             // 显示当前页码和漏页信息
-            const pageInfo = `第${currentPageNum}页`;
+            const pageInfo = ui(`第${currentPageNum}页`, `Page ${currentPageNum}`);
             const missingInfo = PageTracker.missingPages.length > 0
-                ? ` | ⚠️漏页:${PageTracker.missingPages.join(',')}`
+                ? ` | ⚠️ ${PageTracker.getMissingPagesInfo()}`
                 : '';
 
             document.getElementById('progress').textContent =
-                `已爬取: ${crawledCount}/${targetCount} (${percentage}%) | ${pageInfo} | ${eta}${missingInfo}`;
+                `${ui('已爬取', 'Collected')}: ${crawledCount}/${targetCount} (${percentage}%) | ${pageInfo} | ${eta}${missingInfo}`;
 
             updateMissingPagesDisplay();
         };
@@ -1309,13 +1363,13 @@
                 // 内存安全检查
                 if (MemoryMonitor.isMemoryCritical()) {
                     console.log('内存清理中...');
-                    updateStatus('内存不足，正在清理...', 'warning');
+                    updateStatus(ui('内存不足，正在清理...', 'Low memory. Cleaning up…'), 'warning');
                     forceMemoryCleanup();
                     await sleep(2000);
 
                     if (MemoryMonitor.isMemoryCritical()) {
                         console.log('内存仍不足，建议刷新页面');
-                        updateStatus('内存不足！建议刷新页面后减少爬取数量', 'error');
+                        updateStatus(ui('内存不足！建议刷新页面后减少爬取数量', 'Low memory. Reload the page and try a smaller record limit.'), 'error');
                     }
                 }
 
@@ -1345,7 +1399,7 @@
                     if (retryCount < 2) {
                         console.log(`[漏页重试] 第${currentPageNum}页重试第${retryCount + 1}次`);
                         PageTracker.markRetry(currentPageNum);
-                        updateStatus(`第${currentPageNum}页数据为空，刷新重试...`, 'warning');
+                        updateStatus(ui(`第${currentPageNum}页数据为空，刷新重试...`, `Page ${currentPageNum} is empty. Reloading to retry…`), 'warning');
 
                         // 刷新当前页重新加载
                         const refreshBtn = document.querySelector('#PageNext[data-curpage]');
@@ -1361,7 +1415,7 @@
 
                     // 重试失败，标记为漏页并翻到下一页
                     PageTracker.completePage(currentPageNum, 0);
-                    updateStatus(`第${currentPageNum}页数据为空，跳转下一页`, 'warning');
+                    updateStatus(ui(`第${currentPageNum}页数据为空，跳转下一页`, `Page ${currentPageNum} is empty. Moving to the next page.`), 'warning');
 
                     // 关键修复：翻到下一页，避免死循环
                     const nextBtn = document.querySelector('#PageNext');
@@ -1389,7 +1443,7 @@
                     if (!isCrawling) break;
 
                     const batch = itemsToProcess.slice(i, i + CRAWL_CONFIG.BATCH_SIZE);
-                    updateStatus(`第${currentPageNum}页 - 处理批次: ${Math.floor(i / CRAWL_CONFIG.BATCH_SIZE) + 1} (${batch.length}条)`, 'info');
+                    updateStatus(ui(`第${currentPageNum}页 - 处理批次: ${Math.floor(i / CRAWL_CONFIG.BATCH_SIZE) + 1} (${batch.length}条)`, `Page ${currentPageNum}: batch ${Math.floor(i / CRAWL_CONFIG.BATCH_SIZE) + 1} (records: ${batch.length}).`), 'info');
 
                     // 传递当前globalIndex给批处理函数
                     const batchResults = await processBatchConcurrently(batch, globalIndex);
@@ -1434,7 +1488,7 @@
 
                 // 反爬虫暂停（优化后更智能）
                 if (crawledCount > 0 && crawledCount % CRAWL_CONFIG.PAUSE_INTERVAL === 0) {
-                    updateStatus(`${CRAWL_CONFIG.PAUSE_DURATION / 1000}秒后继续爬取避免反爬虫...`, 'warning');
+                    updateStatus(ui(`${CRAWL_CONFIG.PAUSE_DURATION / 1000}秒后继续爬取避免反爬虫...`, `Pausing for ${CRAWL_CONFIG.PAUSE_DURATION / 1000}s…`), 'warning');
                     await sleep(CRAWL_CONFIG.PAUSE_DURATION);
                 }
 
@@ -1454,7 +1508,7 @@
 
             } catch (error) {
                 console.error('爬取过程出错:', error);
-                updateStatus(`错误: ${error.message}`, 'error');
+                updateStatus(ui(`错误: ${error.message}`, 'An error occurred. See the browser console for details.'), 'error');
                 consecutiveErrors++;
 
                 // 标记当前页为漏页
@@ -1462,7 +1516,7 @@
 
                 // 连续错误过多时停止
                 if (consecutiveErrors >= 5) {
-                    updateStatus('连续错误过多，停止爬取', 'error');
+                    updateStatus(ui('连续错误过多，停止爬取', 'Too many consecutive errors. Collection stopped.'), 'error');
                     break;
                 }
             }
@@ -1472,13 +1526,13 @@
         const pagesToRetry = PageTracker.getPagesToRetry();
         if (pagesToRetry.length > 0 && isCrawling && crawledCount < targetCount) {
             console.log(`[漏页重试] 发现${pagesToRetry.length}个漏页需要重试: ${pagesToRetry.join(', ')}`);
-            updateStatus(`正在重试${pagesToRetry.length}个漏页...`, 'warning');
+            updateStatus(ui(`正在重试${pagesToRetry.length}个漏页...`, `Retrying missing pages: ${pagesToRetry.length}…`), 'warning');
 
             for (const pageNum of pagesToRetry) {
                 if (!isCrawling) break;
 
                 console.log(`[漏页重试] 跳转到第${pageNum}页重新爬取`);
-                updateStatus(`重试第${pageNum}页...`, 'info');
+                updateStatus(ui(`重试第${pageNum}页...`, `Retrying page ${pageNum}…`), 'info');
 
                 // 使用data-curpage机制精准跳转（v3.0增强版）
                 const pageLink = document.querySelector('.pagesnums a[data-curpage], #PageNext[data-curpage]');
@@ -1527,7 +1581,7 @@
         const stats = PageTracker.getStats();
         if (stats.missing > 0) {
             console.warn(`[爬取完成] 共${stats.total}页，成功${stats.completed}页，漏页${stats.missing}页: ${stats.missingPages.join(', ')}`);
-            updateStatus(`完成! 漏页: ${stats.missingPages.join(', ')}页`, 'warning');
+            updateStatus(ui(`完成! 漏页: ${stats.missingPages.join(', ')}页`, `Finished with missing pages: ${stats.missingPages.join(', ')}.`), 'warning');
         }
 
         return allResults;
@@ -2205,7 +2259,7 @@
         const jsonChecked = document.getElementById('format-json').checked;
 
         if (!csvChecked && !jsonChecked) {
-            updateStatus('请至少选择一种导出格式', 'warning');
+            updateStatus(ui('请至少选择一种导出格式', 'Select at least one export format.'), 'warning');
             return;
         }
 
@@ -2223,7 +2277,7 @@
         if (csvChecked) formats.push('CSV');
         if (jsonChecked) formats.push('JSON');
 
-        updateStatus(`已导出${formats.join('和')}格式`, 'success');
+        updateStatus(ui(`已导出${formats.join('和')}格式`, `Exported: ${formats.join(' and ')}.`), 'success');
     }
 
     /**
@@ -2390,11 +2444,12 @@
             return;
         }
 
-        console.log('CNKI数据爬取助手 v3.0 已加载 - 漏页检测/精准翻页/内存优化');
+        console.log(`CNKI数据爬取助手 v${SCRIPT_VERSION} 已加载`);
 
         try {
             const panel = createControlPanel();
             if (panel) {
+                registerLanguageMenu();
                 console.log('控制面板初始化成功');
             }
         } catch (error) {
