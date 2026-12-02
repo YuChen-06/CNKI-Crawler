@@ -31,6 +31,6 @@ The default interface is Simplified Chinese. After the current run has finished,
 
 ## Versions and license
 
-The current script version is **v3.1.0**. Its entry point is still named [`cnki-crawler-v3.0.js`](cnki-crawler-v3.0.js) so existing links keep working. [legacy/](legacy/) contains older implementations for reference.
+The current script version is **v3.1.0**. Its entry point is still named [`cnki-crawler-v3.0.js`](cnki-crawler-v3.0.js) so existing links keep working. [The bilingual legacy guide](legacy/README.md) contains older implementations for reference.
 
 The project code is [MIT-licensed](LICENSE). That license does not cover CNKI content.

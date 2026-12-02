@@ -31,6 +31,6 @@
 
 ## 版本与许可证
 
-当前版本为 **v3.1.0**。为兼容原有链接，入口文件名仍为 [`cnki-crawler-v3.0.js`](cnki-crawler-v3.0.js)。[legacy/](legacy/) 保留历史实现，安装时请使用根目录版本。
+当前版本为 **v3.1.0**。为兼容原有链接，入口文件名仍为 [`cnki-crawler-v3.0.js`](cnki-crawler-v3.0.js)。[历史版本中英文对照](legacy/README.md) 保留历史实现，安装时请使用根目录版本。
 
 项目代码采用 [MIT 许可证](LICENSE)。CNKI 内容不在该许可证授权范围内。
