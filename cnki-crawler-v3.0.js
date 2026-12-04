@@ -1390,6 +1390,7 @@
 
                 MemoryMonitor.checkpoint('开始页面解析');
                 const pageResults = await parseCurrentPage(crawledCount);
+                if (!isCrawling) break;
                 MemoryMonitor.checkpoint('页面解析完成');
 
                 if (CRAWL_CONFIG.DEBUG_ENABLED) {
@@ -1547,10 +1548,12 @@
                     pageLink.setAttribute('data-curpage', pageNum);
                     pageLink.click();
                     await sleep(1500);
+                    if (!isCrawling) break;
                     currentPageNum = pageNum;
 
                     // 重新解析页面
                     const retryResults = await parseCurrentPage(crawledCount);
+                    if (!isCrawling) break;
                     if (retryResults.length > 0) {
                         console.log(`[漏页重试] 第${pageNum}页重试成功，获取${retryResults.length}条`);
                         PageTracker.completePage(pageNum, retryResults.length);
@@ -1561,7 +1564,7 @@
 
                         // 处理重试获取的数据
                         for (const item of retryResults) {
-                            if (crawledCount >= targetCount) break;
+                            if (!isCrawling || crawledCount >= targetCount) break;
                             if (!isUrlProcessed(item.链接)) {
                                 try {
                                     markUrlProcessing(item.链接);

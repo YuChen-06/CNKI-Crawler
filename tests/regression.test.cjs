@@ -11,18 +11,25 @@ const script = readFileSync(path, 'utf8');
 const hook = '    initialize();\n\n})();';
 assert.ok(script.endsWith(hook) || script.trimEnd().endsWith(hook), 'Userscript entry point changed');
 
-function load({ count = '20', language = 'en' } = {}) {
+function load({ count = '20', language = 'en', querySelector = () => null } = {}) {
     const control = { value: count };
+    const progress = {};
+    let onStop;
+    const stopButton = { addEventListener: (_event, handler) => { onStop = handler; } };
     const source = script.replace(hook, `
     globalThis.api = {
         extractDOI, fetchDetailData, processExportData, startCrawling,
-        stop: () => { isCrawling = false; },
+        registerButtons: initializeEventListeners,
+        installPageMocks: (parse, delay) => {
+            parseCurrentPage = parse;
+            sleep = delay;
+        },
         installDetailMocks: (primary, fallback) => {
             fetchDetailDataWithGM = primary;
             fetchDetailDataWithIframe = fallback;
         },
         installRunMocks: (collect, exportData, status) => {
-            performCrawling = collect;
+            if (collect) performCrawling = collect;
             exportResults = exportData;
             updateStatus = status;
         }
@@ -30,12 +37,33 @@ function load({ count = '20', language = 'en' } = {}) {
 })();`);
     const context = vm.createContext({
         console: { log() {}, warn() {}, error() {} },
-        document: { getElementById: id => id === 'crawlCount' ? control : null },
-        window: { self: {}, top: {} },
+        document: {
+            getElementById: id => ({ crawlCount: control, progress, stopCrawl: stopButton })[id] ?? null,
+            querySelector,
+            querySelectorAll: () => [],
+        },
+        window: { self: {}, top: {}, location: { search: '' } },
+        performance: {},
+        URLSearchParams,
         GM_getValue: () => language,
     });
     vm.runInContext(source, context, { filename: path });
-    return context.api;
+    context.api.registerButtons();
+    return { ...context.api, stop: () => onStop() };
+}
+
+function deferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((accept, refuse) => { resolve = accept; reject = refuse; });
+    return { promise, resolve, reject };
+}
+
+async function untilReached(signal, run) {
+    await Promise.race([
+        signal.promise,
+        run.then(() => assert.fail('The run ended before reaching the expected transition')),
+    ]);
 }
 
 function doiDocument({ meta, visible, primary } = {}) {
@@ -146,3 +174,140 @@ test('exported DOI and field names are independent of locale', () => {
     assert.equal(en[0].DOI, item.DOI);
     assert.equal(en[0].链接, item.链接);
 });
+
+test('stopping during an empty page parse does not refresh the page afterward', async () => {
+    const parsed = deferred();
+    const parsing = deferred();
+    const exported = [];
+    let refreshes = 0;
+    const api = load({ querySelector: selector => selector === '#PageNext[data-curpage]'
+        ? { click() { refreshes++; }, setAttribute() {} } : null });
+    api.installPageMocks(() => { parsing.resolve(); return parsed.promise; }, async () => {});
+    api.installRunMocks(null, results => exported.push(results.length), () => {});
+
+    const run = api.startCrawling();
+    await untilReached(parsing, run);
+    api.stop();
+    parsed.resolve([]);
+    await run;
+
+    assert.equal(refreshes, 0);
+    assert.deepEqual(exported, [0]);
+});
+
+for (const phase of ['navigation delay', 'page parse', 'detail request']) {
+    test('stopping during recovery ' + phase + ' does not start more work', async () => {
+        const entered = deferred();
+        const release = deferred();
+        const exported = [];
+        let parseCalls = 0;
+        let detailCalls = 0;
+        let retryClicks = 0;
+        const api = load({
+            count: '5',
+            querySelector: selector => selector === '.pagesnums a[data-curpage], #PageNext[data-curpage]'
+                ? { click() { retryClicks++; }, setAttribute() {} } : null,
+        });
+        const first = { Title: 'Collected', 链接: 'https://example.invalid/first' };
+        const second = { Title: 'Recovery', 链接: 'https://example.invalid/second' };
+        const third = { Title: 'Next recovery record', 链接: 'https://example.invalid/third' };
+        api.installDetailMocks(async () => {
+            if (++detailCalls === 2 && phase === 'detail request') {
+                entered.resolve();
+                await release.promise;
+            }
+            return { Summary: 'Fixture' };
+        }, async () => assert.fail('unneeded detail fallback'));
+        api.installPageMocks(async () => {
+            if (++parseCalls === 1) return [first];
+            if (phase === 'page parse') {
+                entered.resolve();
+                await release.promise;
+            }
+            return [second, third];
+        }, async () => {
+            if (phase === 'navigation delay' && retryClicks) {
+                entered.resolve();
+                await release.promise;
+            }
+        });
+        api.installRunMocks(null, results => exported.push(results.length), () => {});
+
+        const run = api.startCrawling();
+        await untilReached(entered, run);
+        api.stop();
+        release.resolve();
+        await run;
+
+        assert.equal(retryClicks, 1);
+        assert.equal(parseCalls, phase === 'navigation delay' ? 1 : 2);
+        const collected = phase === 'detail request' ? 2 : 1;
+        assert.equal(detailCalls, collected);
+        assert.deepEqual(exported, [collected]);
+    });
+}
+
+test('a pending export remains exclusive before and after Stop, then permits another run', async () => {
+    const exporting = deferred();
+    const release = deferred();
+    const statuses = [];
+    let starts = 0;
+    let exports = 0;
+    const api = load({ count: '1' });
+    api.installRunMocks(() => { starts++; return [{ Title: 'Fixture' }]; }, () => {
+        if (++exports === 1) { exporting.resolve(); return release.promise; }
+    }, (message, type) => statuses.push([message, type]));
+
+    const run = api.startCrawling();
+    await untilReached(exporting, run);
+    await api.startCrawling();
+    api.stop();
+    await api.startCrawling();
+    assert.equal(starts, 1);
+    assert.equal(exports, 1);
+    assert.deepEqual(statuses.at(-1), ['The previous run is still finishing. Please wait.', 'warning']);
+
+    release.resolve();
+    await run;
+    assert.deepEqual(statuses.at(-1), ['Stopped. Records collected: 1.', 'warning']);
+    await api.startCrawling();
+    assert.equal(starts, 2);
+    assert.equal(exports, 2);
+    assert.deepEqual(statuses.at(-1), ['Finished. Records collected: 1/1.', 'success']);
+});
+
+for (const phase of ['collection', 'export']) {
+    test(phase + ' rejection unlocks the next run', async () => {
+        const entered = deferred();
+        const work = deferred();
+        const statuses = [];
+        let starts = 0;
+        let exports = 0;
+        const api = load({ count: '1' });
+        api.installRunMocks(() => {
+            if (++starts === 1 && phase === 'collection') {
+                entered.resolve();
+                return work.promise;
+            }
+            return [{ Title: 'Fixture' }];
+        }, () => {
+            if (++exports === 1 && phase === 'export') {
+                entered.resolve();
+                return work.promise;
+            }
+        }, (message, type) => statuses.push([message, type]));
+
+        const run = api.startCrawling();
+        await untilReached(entered, run);
+        work.reject(Error('fixture failure'));
+        await run;
+        assert.equal(starts, 1);
+        assert.equal(exports, phase === 'collection' ? 0 : 1);
+        assert.deepEqual(statuses.at(-1), ['Collection failed. See the browser console for details.', 'error']);
+
+        await api.startCrawling();
+        assert.equal(starts, 2);
+        assert.equal(exports, phase === 'collection' ? 1 : 2);
+        assert.deepEqual(statuses.at(-1), ['Finished. Records collected: 1/1.', 'success']);
+    });
+}
