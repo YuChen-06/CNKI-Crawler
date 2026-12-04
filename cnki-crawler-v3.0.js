@@ -2,7 +2,7 @@
 // @name         CNKI爬虫助手
 // @namespace    http://tampermonkey.net/
 // @name:en      CNKI Crawler Assistant
-// @version      3.1.0
+// @version      3.1.1
 // @description  CNKI知网数据批量爬取工具-漏页检测、精准翻页、内存优化版
 // @description:en  Collect and export bibliographic metadata from CNKI search results.
 // @author       Yuchen
@@ -19,12 +19,12 @@
 // ==/UserScript==
 
 /**
- * CNKI数据爬取助手 v3.1.0
+ * CNKI数据爬取助手 v3.1.1
  * 
  * 核心特性：漏页检测 | 精准翻页 | 自动全选 | 内存优化
  * 
  * @author Yuchen
- * @version 3.1.0
+ * @version 3.1.1
  */
 
 (function () {
@@ -102,7 +102,7 @@
         ? 'en'
         : 'zh-CN';
     const ui = (chinese, english) => uiLanguage === 'en' ? english : chinese;
-    const SCRIPT_VERSION = '3.1.0';
+    const SCRIPT_VERSION = '3.1.1';
     const ENGLISH_FIELDS = {
         SrcDatabase: 'Database', Title: 'Title', Author: 'Authors', Organ: 'Affiliations',
         Source: 'Publication', Keyword: 'Keywords', Summary: 'Abstract', PubTime: 'Publication date',
@@ -1169,18 +1169,21 @@
     async function startCrawling() {
         console.log('[DEBUG] startCrawling函数开始执行');
 
-        if (isCrawling) {
-            console.log('[DEBUG] 爬取正在进行中，直接返回');
+        if (inFlightCrawls > 0) {
+            if (!isCrawling) {
+                updateStatus(ui('上一次任务正在收尾，请稍候。', 'The previous run is still finishing. Please wait.'), 'warning');
+            }
+            return;
+        }
+
+        const count = Number(document.getElementById('crawlCount')?.value);
+        if (!Number.isInteger(count) || count < 1 || count > 10000) {
+            updateStatus(ui('请输入 1 到 10000 之间的整数。', 'Enter a whole number from 1 to 10,000.'), 'warning');
             return;
         }
 
         isCrawling = true;
         inFlightCrawls++;
-        const count = parseInt(document.getElementById('crawlCount').value);
-        console.log(`[DEBUG] 用户输入的爬取数量: ${count}`);
-
-        // 扩展支持大规模爬取（单窗口模式也支持10000条）
-        const maxCount = 10000;
 
         // 初始化反检测管理器
         antiDetectionManager = new AntiDetectionManager();
@@ -1193,7 +1196,11 @@
             const results = await performCrawling(count);
 
             await exportResults(results);
-            updateStatus(ui(`爬取完成! 共获取 ${results.length} 条数据`, `Finished. Records collected: ${results.length}.`), 'success');
+            if (!isCrawling) {
+                updateStatus(ui(`已停止，共获取 ${results.length} 条数据。`, `Stopped. Records collected: ${results.length}.`), 'warning');
+            } else {
+                updateStatus(ui(`处理结束，共获取 ${results.length}/${count} 条数据。`, `Finished. Records collected: ${results.length}/${count}.`), results.length < count ? 'warning' : 'success');
+            }
         } catch (error) {
             console.error('爬取过程出错:', error);
             updateStatus(ui(`爬取失败: ${error.message}`, 'Collection failed. See the browser console for details.'), 'error');
@@ -1383,6 +1390,7 @@
 
                 MemoryMonitor.checkpoint('开始页面解析');
                 const pageResults = await parseCurrentPage(crawledCount);
+                if (!isCrawling) break;
                 MemoryMonitor.checkpoint('页面解析完成');
 
                 if (CRAWL_CONFIG.DEBUG_ENABLED) {
@@ -1540,10 +1548,12 @@
                     pageLink.setAttribute('data-curpage', pageNum);
                     pageLink.click();
                     await sleep(1500);
+                    if (!isCrawling) break;
                     currentPageNum = pageNum;
 
                     // 重新解析页面
                     const retryResults = await parseCurrentPage(crawledCount);
+                    if (!isCrawling) break;
                     if (retryResults.length > 0) {
                         console.log(`[漏页重试] 第${pageNum}页重试成功，获取${retryResults.length}条`);
                         PageTracker.completePage(pageNum, retryResults.length);
@@ -1554,7 +1564,7 @@
 
                         // 处理重试获取的数据
                         for (const item of retryResults) {
-                            if (crawledCount >= targetCount) break;
+                            if (!isCrawling || crawledCount >= targetCount) break;
                             if (!isUrlProcessed(item.链接)) {
                                 try {
                                     markUrlProcessing(item.链接);
@@ -1797,8 +1807,9 @@
         console.log(`[DEBUG] 开始获取详情页数据: ${baseData.Title?.substring(0, 30)}...`);
 
         // 优先使用GM_xmlhttpRequest（轻量级，不加载资源）
+        let result;
         try {
-            const result = await fetchDetailDataWithGM(baseData);
+            result = await fetchDetailDataWithGM(baseData);
             if (result && (result.Summary || result.Organ || result.Keyword)) {
                 return result;
             }
@@ -1806,8 +1817,16 @@
             console.log('[DEBUG] GM请求失败，回退到iframe');
         }
 
-        // 回退：使用iframe方法
-        return await fetchDetailDataWithIframe(baseData);
+        // 回退只补缺失值；不能丢掉静态页面中已有的 DOI 等字段。
+        try {
+            const fallback = await fetchDetailDataWithIframe(baseData);
+            return Object.fromEntries(Object.keys(getEmptyDetailData()).map(
+                key => [key, result?.[key] || fallback?.[key] || '']
+            ));
+        } catch (error) {
+            if (result && Object.values(result).some(Boolean)) return result;
+            throw error;
+        }
     }
 
     /**
@@ -2236,8 +2255,7 @@
         // 备用选择器
         const fallbackSelectors = [
             '.doi',
-            '[data-field="doi"]',
-            'meta[name="citation_doi"]'
+            '[data-field="doi"]'
         ];
 
         for (const selector of fallbackSelectors) {
@@ -2246,7 +2264,9 @@
                 return elem.textContent.trim();
             }
         }
-        return '';
+        const metadata = doc.querySelector('meta[name="citation_doi"]');
+        const doi = metadata?.getAttribute('content')?.trim() || '';
+        return /^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*)?10\.\d{4,9}\/\S+$/i.test(doi) ? doi : '';
     }
 
 

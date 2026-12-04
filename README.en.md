@@ -29,8 +29,16 @@ The default interface is Simplified Chinese. After the current run has finished,
 - **Missing fields or fewer records than requested**: Check what appears on the results and record pages. CNKI layouts can change, and the script may not recognize every layout or pagination control. If reporting a problem, include the page type, script version, and an example without personal information.
 - **Access denied, a CAPTCHA, or a rate-limit notice**: Stop the script and do not continue making automated requests. Only process metadata you are authorized to access and export. Follow CNKI's terms and your institution's applicable rules.
 
+## Local regression tests
+
+```sh
+node --test tests/regression.test.cjs
+```
+
+Tests use simulated documents and requests; they do not contact CNKI.
+
 ## Versions and license
 
-The current script version is **v3.1.0**. Its entry point is still named [`cnki-crawler-v3.0.js`](cnki-crawler-v3.0.js) so existing links keep working. [The bilingual legacy guide](legacy/README.md) contains older implementations for reference.
+The current script version is **v3.1.1**. Its entry point is still named [`cnki-crawler-v3.0.js`](cnki-crawler-v3.0.js) so existing links keep working. [The bilingual legacy guide](legacy/README.md) contains older implementations for reference.
 
 The project code is [MIT-licensed](LICENSE). That license does not cover CNKI content.
